@@ -10,6 +10,7 @@ from datetime import date
 from decimal import Decimal
 
 import httpx
+import pytest
 import pytest_asyncio
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -588,6 +589,7 @@ async def _mcp_call(user_id, monkeypatch, name, arguments, *, external=False):
     return result["structuredContent"]
 
 
+@pytest.mark.skip(reason="fork: the MCP server is read-only, so no write-capable tool is exposed (FORK.md)")
 async def test_mcp_endpoint_internal_token_previews_goal_update(
     session: AsyncSession, test_user, test_workspace, monkeypatch
 ):
@@ -603,6 +605,7 @@ async def test_mcp_endpoint_internal_token_previews_goal_update(
     assert (await _goal(session, goal.id)).current_amount == Decimal("2000.00")
 
 
+@pytest.mark.skip(reason="fork: the MCP server is read-only, so no write-capable tool is exposed (FORK.md)")
 async def test_mcp_endpoint_external_token_applies_after_preview(
     session: AsyncSession, test_user, test_workspace, test_categories, monkeypatch
 ):

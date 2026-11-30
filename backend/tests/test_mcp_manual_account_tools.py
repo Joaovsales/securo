@@ -10,6 +10,7 @@ import uuid
 from datetime import date, timedelta
 from decimal import Decimal
 
+import pytest
 import pytest_asyncio
 import httpx
 from sqlalchemy import select
@@ -859,6 +860,7 @@ async def _mcp_call(user_id, monkeypatch, name, arguments, *, external=False):
     return result["structuredContent"]
 
 
+@pytest.mark.skip(reason="fork: the MCP server is read-only, so no write-capable tool is exposed (FORK.md)")
 async def test_manual_account_create_over_mcp_requires_external_apply(
     session: AsyncSession,
     test_user,

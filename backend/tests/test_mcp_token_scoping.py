@@ -224,6 +224,7 @@ _RULE_ARGS = {
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="fork: the MCP server is read-only, so no write-capable tool is exposed (FORK.md)")
 async def test_demoted_viewer_cannot_apply(session, test_user, test_workspace):
     member = await _membership(session, test_user, test_workspace)
     member.role = "viewer"
@@ -251,6 +252,7 @@ async def test_viewer_role_blocks_the_apply_gate_directly():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="fork: the MCP server is read-only, so no write-capable tool is exposed (FORK.md)")
 async def test_editor_can_apply(session, test_user, test_workspace):
     member = await _membership(session, test_user, test_workspace)
     member.role = "editor"

@@ -1,8 +1,10 @@
 """MCP server FastAPI app: Streamable HTTP on a single `POST /mcp` endpoint.
 
-Exposes Securo's built-in tools (read-only + propose-mutations) over the
-Model Context Protocol. Runs as a separate container; gated by the
-`agents` profile in docker-compose.
+Exposes Securo's built-in tools over the Model Context Protocol. This fork
+exposes the read tools only: every write-capable tool (`propose_*`) is
+filtered out of `tools/list` and refused by `tools/call` (see FORK.md).
+Runs as a separate container; gated by the `agents` profile in
+docker-compose.
 
 Dual-era per the 2026-07-28 specification (see `mcp_server/protocol.py`):
 modern requests carry their protocol version in `params._meta` and are
@@ -28,7 +30,7 @@ from app.core.database import async_session_maker
 from mcp_server import protocol as p
 from mcp_server import tools as _tools_pkg  # noqa: F401  triggers tool registration
 from mcp_server.auth import CallContext, ToolAccessDenied, verify_request
-from mcp_server.registry import REGISTRY, ToolInputError, call_tool, list_tools
+from mcp_server.registry import ToolInputError, call_tool, exposed_tools, get_exposed, list_tools
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +77,7 @@ def _ok(req_id: Any, result: Any) -> dict:
 
 @router.get("/health", include_in_schema=False)
 async def health():
-    return {"status": "ok", "tools": len(REGISTRY)}
+    return {"status": "ok", "tools": len(exposed_tools())}
 
 
 @router.api_route("/mcp", methods=["GET", "DELETE"], include_in_schema=False)
@@ -298,7 +300,9 @@ async def _call_tool(
     tool that runs and fails is a tool execution error — a normal result
     with `isError: true` — so the model can read it and recover.
     """
-    if name not in REGISTRY:
+    # `get_exposed` is the fork's read-only gate: a write-capable tool is
+    # not registered for callers, so it reads as unknown (FORK.md).
+    if get_exposed(name) is None:
         return _err(req_id, p.INVALID_PARAMS, f"Unknown tool: {name}")
     if arguments is not None and not isinstance(arguments, dict):
         return _err(req_id, p.INVALID_PARAMS, "tools/call 'arguments' must be an object")

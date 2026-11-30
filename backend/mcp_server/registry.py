@@ -40,6 +40,60 @@ class ToolSpec:
 REGISTRY: dict[str, ToolSpec] = {}
 
 
+# --- fork divergence: strictly read-only MCP --------------------------------
+# Upstream serves tools that can write to the database (`propose_*`, which
+# commit when an external caller passes `apply=true` and holds a write role).
+# This fork is meant to be read by third-party agents, so no write-capable
+# tool is exposed: none is listed and none can be called. The handlers stay
+# registered so the rest of the codebase and its tests keep working.
+# See FORK.md.
+MCP_READ_ONLY = True
+
+# A write-capable tool, recognised without a per-tool allowlist so a tool
+# added upstream (or by a rebase) cannot slip through silently: every
+# proposal flag, every mutating verb, and any tool that takes the `apply`
+# switch every write path requires.
+_WRITE_PREFIXES = ("propose_",)
+_WRITE_VERBS = (
+    "apply_",
+    "cancel_",
+    "create_",
+    "delete_",
+    "link_",
+    "merge_",
+    "set_",
+    "unlink_",
+    "update_",
+)
+
+
+def is_write_tool(spec: ToolSpec) -> bool:
+    """True when calling this tool can change stored data."""
+    if spec.is_proposal:
+        return True
+    name = spec.name
+    if name.startswith(_WRITE_PREFIXES + _WRITE_VERBS):
+        return True
+    return "apply" in (spec.parameters.get("properties") or {})
+
+
+def exposed_tools() -> list[ToolSpec]:
+    """The tools this server offers: everything but the write-capable ones."""
+    if not MCP_READ_ONLY:
+        return list(REGISTRY.values())
+    return [s for s in REGISTRY.values() if not is_write_tool(s)]
+
+
+def get_exposed(name: str) -> ToolSpec | None:
+    """The spec for `name` if it may be called here, else None. A tool that
+    exists but writes is reported as unknown, so a client cannot tell the two
+    apart and probe for unexposed tools."""
+    spec = REGISTRY.get(name)
+    if spec is None or (MCP_READ_ONLY and is_write_tool(spec)):
+        return None
+    return spec
+
+
 def tool(
     name: str,
     *,
@@ -79,7 +133,7 @@ def list_tools(*, legacy: bool = True) -> list[dict[str, Any]]:
     from mcp_server.protocol import TOOL_META_KEY, tool_annotations
 
     out: list[dict[str, Any]] = []
-    for s in REGISTRY.values():
+    for s in exposed_tools():
         extras = {"is_proposal": s.is_proposal, "tags": s.tags}
         item: dict[str, Any] = {
             "name": s.name,
@@ -115,9 +169,14 @@ async def call_tool(
     name: str,
     arguments: dict[str, Any] | None,
 ) -> Any:
-    spec = REGISTRY.get(name)
+    spec = get_exposed(name)
     if spec is None:
         raise KeyError(f"unknown tool: {name}")
+    if MCP_READ_ONLY and (arguments or {}).get("apply"):
+        # Belt and braces: no exposed tool takes `apply`, so this cannot
+        # happen through the server. If one ever does, the write still does
+        # not: the flag is dropped before the handler sees it.
+        arguments = {k: v for k, v in (arguments or {}).items() if k != "apply"}
     from app.core.app_clock import use_timezone
     from app.core.row_security import bind_workspace
     from mcp_server.auth import ToolAccessDenied, authorize_call
