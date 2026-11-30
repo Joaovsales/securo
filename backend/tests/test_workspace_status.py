@@ -304,14 +304,18 @@ async def test_another_workspace_is_untouched(client, auth_headers, suspended):
 
 
 async def test_an_external_agent_cannot_apply(session, test_user, suspended):
-    from mcp_server.auth import CallContext, ToolAccessDenied
+    from mcp_server.auth import CallContext, authorize_call
     from mcp_server.registry import call_tool
     import mcp_server.tools.proposals  # noqa: F401
 
     ctx = CallContext(user_id=test_user.id, workspace_id=suspended.id, external=True)
-    with pytest.raises(ToolAccessDenied, match="suspended"):
-        await call_tool(session, ctx, "propose_categorize", {"apply": True})
+    # A suspended workspace makes its caller read-only, as it does over HTTP.
+    await authorize_call(session, ctx)
     assert ctx.can_write is False
+    # Fork: the tool that could apply is not exposed at all (FORK.md), so the
+    # dispatcher refuses it before the write gate is even consulted.
+    with pytest.raises(KeyError):
+        await call_tool(session, ctx, "propose_categorize", {"apply": True})
 
 
 async def _shared_group(session, owner, workspace):

@@ -158,7 +158,8 @@ async def test_mcp_tools_list(test_user):
 
 
 @pytest.mark.asyncio
-async def test_mcp_tools_list_advertises_advanced_rule_management(test_user):
+async def test_mcp_tools_list_advertises_rule_reads_and_no_rule_writes(test_user):
+    """Fork: the rule tools that write are not exposed (FORK.md)."""
     async with _client() as cli:
         response = await cli.post(
             "/mcp",
@@ -168,13 +169,13 @@ async def test_mcp_tools_list_advertises_advanced_rule_management(test_user):
 
     assert response.status_code == 200
     tools = response.json()["result"]["tools"]
-    assert {
-        "list_rules",
-        "preview_rule",
+    names = {tool["name"] for tool in tools}
+    assert {"list_rules", "preview_rule"} <= names
+    assert not {
         "propose_create_rule",
         "propose_update_rule",
         "propose_delete_rule",
-    } <= {tool["name"] for tool in tools}
+    } & names
 
 
 @pytest.mark.asyncio
@@ -368,6 +369,7 @@ async def test_mcp_preview_rule_reports_effect_without_writing(
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="fork: the MCP server is read-only, so no write-capable tool is exposed (FORK.md)")
 async def test_mcp_propose_create_rule_preserves_advanced_draft_without_writing(
     session, test_user, test_categories, monkeypatch
 ):
@@ -404,6 +406,7 @@ async def test_mcp_propose_create_rule_preserves_advanced_draft_without_writing(
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="fork: the MCP server is read-only, so no write-capable tool is exposed (FORK.md)")
 async def test_mcp_external_apply_creates_rule_and_applies_it_to_history(
     session, test_user, test_transactions, monkeypatch
 ):
@@ -437,6 +440,7 @@ async def test_mcp_external_apply_creates_rule_and_applies_it_to_history(
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="fork: the MCP server is read-only, so no write-capable tool is exposed (FORK.md)")
 async def test_mcp_propose_update_rule_previews_changes_without_writing(
     session, test_user, test_rules, monkeypatch
 ):
@@ -463,6 +467,7 @@ async def test_mcp_propose_update_rule_previews_changes_without_writing(
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="fork: the MCP server is read-only, so no write-capable tool is exposed (FORK.md)")
 async def test_mcp_external_apply_updates_rule_and_matching_history(
     session, test_user, test_rules, test_transactions, monkeypatch
 ):
@@ -489,6 +494,7 @@ async def test_mcp_external_apply_updates_rule_and_matching_history(
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="fork: the MCP server is read-only, so no write-capable tool is exposed (FORK.md)")
 async def test_mcp_propose_delete_rule_identifies_target_without_deleting(
     session, test_user, test_rules, monkeypatch
 ):
@@ -507,6 +513,7 @@ async def test_mcp_propose_delete_rule_identifies_target_without_deleting(
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="fork: the MCP server is read-only, so no write-capable tool is exposed (FORK.md)")
 async def test_mcp_external_apply_deletes_rule(
     session, test_user, test_rules, monkeypatch
 ):
