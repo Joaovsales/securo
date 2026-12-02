@@ -1,0 +1,175 @@
+# Fork-only overlay for self-hosting this fork on one VPS behind Tailscale.
+# Applies the conditions of docs/fork-audit/AUDIT-2026-11-29.md on top of the
+# upstream docker-compose.prod.yml, without editing it (see FORK.md):
+#
+#   docker compose -f docker-compose.prod.yml -f deploy/docker-compose.selfhost.yml up -d --build
+#
+# deploy/init-env.sh writes a .env that sets COMPOSE_FILE to both files, so a
+# plain `docker compose ...` in the checkout uses them. Needs Docker Compose
+# >= 2.24.4 for the !override / !reset tags.
+#
+# 1. Images are built from this checkout and tagged with its commit
+#    (SECURO_COMMIT), never pulled from upstream's registry (audit F-01).
+# 2. The optional outbound calls the audit lists are forced off (F-02).
+# 3. Every published port binds to SECURO_BIND_IP (the Tailscale address) or
+#    127.0.0.1, never 0.0.0.0 (condition 4).
+# 4. mcp-server runs with its own environment: a SELECT-only database role,
+#    no app SECRET_KEY, no provider secrets, and no route to Redis (F-11).
+
+x-fork-backend-build: &fork-backend-build
+  image: securo-fork-backend:${SECURO_COMMIT:?SECURO_COMMIT must be the deployed commit (git rev-parse HEAD)}
+  build:
+    context: ./backend
+    labels:
+      org.opencontainers.image.source: https://github.com/Joaovsales/securo
+      org.opencontainers.image.revision: ${SECURO_COMMIT}
+  pull_policy: build
+
+# Values the audit says must be off on this deployment. Hard-coded rather than
+# read from .env so a stray variable can't turn one back on; change them here,
+# in a reviewed commit.
+x-fork-env: &fork-env
+  REQUIRE_SECRET_KEY: "true"
+  PERFORMANCE_BENCHMARKS_ENABLED: "false"
+  TESOURO_DIRETO_ENABLED: "false"
+  PLUGINS_ENABLED: "false"
+  PLUGINS_RUNNER_URL: ""
+  EMAIL_ENABLED: "false"
+  SIMPLEFIN_ENABLED: "false"
+  OIDC_ENABLED: "false"
+  BRASILAPI_INSTITUTION_LOOKUP_ENABLED: "false"
+  AGENTS_EXTRA_MCP_SERVERS: ""
+  # On so the owner can mint external MCP tokens (Agents > Connections). It
+  # makes no outbound call by itself: an LLM is only called once someone adds
+  # a connection, and the embedding model is only downloaded on first use of
+  # the knowledge base.
+  AGENTS_ENABLED: "true"
+  AGENTS_BUILTIN_MCP_URL: http://mcp-server:8765/mcp
+  # Off from the start (audit condition 7). The first account is created at
+  # /setup, which works whatever this says; this only closes /register.
+  REGISTRATION_ENABLED: ${REGISTRATION_ENABLED:-false}
+
+services:
+  migrate:
+    <<: *fork-backend-build
+    environment: *fork-env
+
+  backend:
+    <<: *fork-backend-build
+    environment: *fork-env
+    ports: !override
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+    # `mcp` lets the in-app assistant reach mcp-server (AGENTS_BUILTIN_MCP_URL).
+    # The base file's `plugins` network stays.
+    networks: [default, plugins, mcp]
+
+  celery-worker:
+    <<: *fork-backend-build
+    environment: *fork-env
+
+  celery-beat:
+    <<: *fork-backend-build
+    environment: *fork-env
+
+  frontend:
+    image: securo-fork-frontend:${SECURO_COMMIT:?SECURO_COMMIT must be set}
+    build:
+      context: ./frontend
+      args:
+        VITE_APP_VERSION: fork-${SECURO_COMMIT}
+      labels:
+        org.opencontainers.image.source: https://github.com/Joaovsales/securo
+        org.opencontainers.image.revision: ${SECURO_COMMIT}
+    pull_policy: build
+    ports: !override
+      - "${SECURO_BIND_IP:?SECURO_BIND_IP must be the Tailscale IPv4 or 127.0.0.1}:${FRONTEND_PORT:-3000}:8080"
+    environment:
+      FRONTEND_URL: ${FRONTEND_URL:?FRONTEND_URL must be the origin you browse from}
+
+  db:
+    # The database is also on `mcp`, the only network mcp-server joins.
+    networks: [default, mcp]
+
+  # Creates (or re-asserts) the SELECT-only role mcp-server connects as. Runs
+  # after every migration on each `up`, so tables added by a later migration
+  # are granted too, on top of ALTER DEFAULT PRIVILEGES. Idempotent.
+  db-roles:
+    image: ${DB_IMAGE:-docker.io/pgvector/pgvector:pg16}
+    restart: "no"
+    depends_on:
+      db: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+    environment:
+      PGHOST: db
+      PGUSER: postgres
+      PGDATABASE: securo
+      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      MCP_DB_USER: ${MCP_DB_USER:-securo_mcp_ro}
+      MCP_DB_PASSWORD: ${MCP_DB_PASSWORD:?MCP_DB_PASSWORD must be set}
+    volumes:
+      - ./deploy/db/mcp-readonly-role.sql:/init/mcp-readonly-role.sql:ro,z
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        exec psql -v ON_ERROR_STOP=1 -q
+        -v ro_user="$$MCP_DB_USER" -v ro_pw="$$MCP_DB_PASSWORD"
+        -f /init/mcp-readonly-role.sql
+    networks: [default]
+
+  mcp-server:
+    <<: *fork-backend-build
+    # Upstream gates it behind the `agents` profile; here it always runs.
+    profiles: !reset []
+    depends_on: !override
+      db: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+      db-roles: { condition: service_completed_successfully }
+    # Replaces the inherited *backend-env entirely (audit F-11): the role can
+    # only SELECT, and none of the app's secrets is present. SECRET_KEY is a
+    # throwaway value of its own (MCP_SERVER_SECRET_KEY), only because the
+    # settings refuse to start without one; it is not the app's key, so it
+    # signs and decrypts nothing the app wrote.
+    environment: !override
+      DATABASE_URL: postgresql+asyncpg://${MCP_DB_USER:-securo_mcp_ro}:${MCP_DB_PASSWORD:?MCP_DB_PASSWORD must be set}@db:5432/securo
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
+      DB_FORCE_CUSTOM_PLANS: ${DB_FORCE_CUSTOM_PLANS:-true}
+      SECRET_KEY: ${MCP_SERVER_SECRET_KEY:?MCP_SERVER_SECRET_KEY must be set}
+      REQUIRE_SECRET_KEY: "true"
+      DEBUG: "false"
+      AGENTS_ENABLED: "true"
+      AGENTS_MCP_JWT_SECRET: ${AGENTS_MCP_JWT_SECRET:?AGENTS_MCP_JWT_SECRET must be set}
+      AGENTS_MCP_EXTERNAL_TTL_DAYS: ${AGENTS_MCP_EXTERNAL_TTL_DAYS:-90}
+      AGENTS_MCP_ALLOWED_ORIGINS: ""
+      AGENTS_EXTRA_MCP_SERVERS: ""
+      AGENTS_KNOWLEDGE_STORAGE_PATH: /app/data/agent_knowledge
+      AGENTS_EMBEDDING_PROVIDER: native
+      AGENTS_EMBEDDING_MODEL: ${AGENTS_EMBEDDING_MODEL:-sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2}
+      PERFORMANCE_BENCHMARKS_ENABLED: "false"
+      TESOURO_DIRETO_ENABLED: "false"
+      PLUGINS_ENABLED: "false"
+      EMAIL_ENABLED: "false"
+    volumes: !override
+      - agent_knowledge:/app/data/agent_knowledge:ro
+      - agent_embedding_models:/app/data/embedding_models
+    # Only the database: no Redis (the Celery broker), no plugins network.
+    networks: !override [mcp]
+    ports: !override
+      - "${SECURO_BIND_IP:?SECURO_BIND_IP must be set}:${MCP_PORT:-8765}:8765"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=5)"]
+      interval: 10s
+      timeout: 6s
+      start_period: 20s
+      retries: 6
+
+  # Never started here (PLUGINS_ENABLED is off), but if someone runs the
+  # `plugins` profile it must not pull upstream's image either.
+  plugins-runner:
+    <<: *fork-backend-build
+  plugins-egress:
+    <<: *fork-backend-build
+
+networks:
+  # Not `internal`: Docker can't publish a port from an internal network.
+  mcp: {}
