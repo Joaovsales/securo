@@ -5,7 +5,10 @@ registry holds (name → ToolSpec) for /mcp's `tools/list` and `tools/call`.
 """
 from __future__ import annotations
 
+import logging
+import os
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Awaitable, Callable
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,16 +41,42 @@ class ToolSpec:
 
 
 REGISTRY: dict[str, ToolSpec] = {}
+logger = logging.getLogger(__name__)
 
 
-# --- fork divergence: strictly read-only MCP --------------------------------
-# Upstream serves tools that can write to the database (`propose_*`, which
-# commit when an external caller passes `apply=true` and holds a write role).
-# This fork is meant to be read by third-party agents, so no write-capable
-# tool is exposed: none is listed and none can be called. The handlers stay
-# registered so the rest of the codebase and its tests keep working.
-# See FORK.md.
-MCP_READ_ONLY = True
+# Fork policy (FORK.md). A new upstream write needs source review before an
+# operator can enable it. Destructive or bulk effects (including those hidden
+# under update names), retrospective rules and identity/connection mutations
+# are never eligible.
+_REVIEWED_WRITE_TOOLS = frozenset({
+    "propose_add_asset_value",
+    "propose_categorize",
+    "propose_create_asset",
+    "propose_create_budget",
+    "propose_create_category",
+    "propose_create_category_group",
+    "propose_create_goal",
+    "propose_create_manual_account",
+    "propose_create_payee",
+    "propose_create_payee_rule",
+    "propose_create_recurring_transaction",
+    "propose_create_transaction",
+    "propose_link_transfer",
+    "propose_unlink_transfer",
+    "propose_update_budget",
+    "propose_update_goal",
+    "propose_update_recurring_transaction",
+    "propose_update_transaction_notes",
+})
+
+
+@lru_cache(maxsize=8)
+def _configured_writes(raw: str) -> frozenset[str]:
+    requested = frozenset(name.strip() for name in raw.split(",") if name.strip())
+    rejected = requested - _REVIEWED_WRITE_TOOLS
+    if rejected:
+        logger.warning("Ignoring MCP_WRITE_TOOLS entries: %r", sorted(rejected))
+    return requested & _REVIEWED_WRITE_TOOLS
 
 # A write-capable tool, recognised without a per-tool allowlist so a tool
 # added upstream (or by a rebase) cannot slip through silently: every
@@ -78,18 +107,29 @@ def is_write_tool(spec: ToolSpec) -> bool:
 
 
 def exposed_tools() -> list[ToolSpec]:
-    """The tools this server offers: everything but the write-capable ones."""
-    if not MCP_READ_ONLY:
-        return list(REGISTRY.values())
-    return [s for s in REGISTRY.values() if not is_write_tool(s)]
+    """Expose reads and explicitly enabled, reviewed proposals."""
+    allowed = _configured_writes(os.getenv("MCP_WRITE_TOOLS", ""))
+    return [spec for spec in REGISTRY.values() if _is_exposed(spec, allowed)]
+
+
+def _is_exposed(spec: ToolSpec, allowed: frozenset[str]) -> bool:
+    if not is_write_tool(spec):
+        return True
+    properties = spec.parameters.get("properties") or {}
+    return (
+        spec.name in allowed
+        and spec.is_proposal
+        and "apply" in properties
+        and "apply_to_existing" not in properties
+    )
 
 
 def get_exposed(name: str) -> ToolSpec | None:
     """The spec for `name` if it may be called here, else None. A tool that
-    exists but writes is reported as unknown, so a client cannot tell the two
-    apart and probe for unexposed tools."""
+    is hidden is reported as unknown."""
     spec = REGISTRY.get(name)
-    if spec is None or (MCP_READ_ONLY and is_write_tool(spec)):
+    allowed = _configured_writes(os.getenv("MCP_WRITE_TOOLS", ""))
+    if spec is None or not _is_exposed(spec, allowed):
         return None
     return spec
 
@@ -172,11 +212,11 @@ async def call_tool(
     spec = get_exposed(name)
     if spec is None:
         raise KeyError(f"unknown tool: {name}")
-    if MCP_READ_ONLY and (arguments or {}).get("apply"):
-        # Belt and braces: no exposed tool takes `apply`, so this cannot
-        # happen through the server. If one ever does, the write still does
-        # not: the flag is dropped before the handler sees it.
-        arguments = {k: v for k, v in (arguments or {}).items() if k != "apply"}
+    arguments = dict(arguments or {})
+    if not is_write_tool(spec):
+        arguments.pop("apply", None)
+    if "apply" in arguments and not isinstance(arguments["apply"], bool):
+        raise ToolInputError("apply must be a boolean")
     from app.core.app_clock import use_timezone
     from app.core.row_security import bind_workspace
     from mcp_server.auth import ToolAccessDenied, authorize_call
@@ -185,10 +225,29 @@ async def call_tool(
     # not prove the user still belongs to the workspace it names.
     workspace_id = await authorize_call(session, ctx)
     await _require_tool_module(session, workspace_id, name)
-    if ctx.external and (arguments or {}).get("apply") and not ctx.can_write:
+    applying = ctx.external and arguments.get("apply") is True
+    if applying and not ctx.can_write:
         if ctx.suspended:
             raise ToolAccessDenied("This workspace is suspended, so changes can't be applied.")
         raise ToolAccessDenied("Your role in this workspace is read-only, so changes can't be applied.")
     await bind_workspace(session, workspace_id, None if ctx.external else ctx.user_id)
     async with use_timezone(session, workspace_id):
-        return await spec.handler(session=session, ctx=ctx, **(arguments or {}))
+        result = await spec.handler(session=session, ctx=ctx, **arguments)
+    if applying and isinstance(result, dict) and result.get("applied") is True:
+        logger.info(
+            "MCP write applied tool=%s user_id=%s workspace_id=%s token_fingerprint=%s target_ids=%s",
+            name, ctx.user_id, workspace_id, ctx.token_fingerprint, _applied_target_ids(result),
+        )
+    return result
+
+
+def _applied_target_ids(result: dict[str, Any]) -> list[str]:
+    """Collect IDs from proposal result envelopes without logging payloads."""
+    ids = {result[key] for key in ("id", "transfer_pair_id") if result.get(key)}
+    ids.update(result.get("transaction_ids", []))
+    for key in ("target", "target_category", "payee"):
+        if target_id := (result.get(key) or {}).get("id"):
+            ids.add(target_id)
+    for key in ("affected", "legs"):
+        ids.update(row["id"] for row in result.get(key, []) if row.get("id"))
+    return sorted(ids)

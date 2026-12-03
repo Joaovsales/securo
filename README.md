@@ -93,6 +93,8 @@ Everything beyond the core is off by default, needs a single env flag, and costs
 - **Document reading**: import a statement from a PDF, read a receipt photo into a transaction, or fill a new transaction from the file you attach. It reads with one of your AI Agents LLM connections: pick it in the workspace settings, or with "Use for document reading" on the connection. Every row goes through the same review as a file import, and a statement is checked against its own opening and closing balances. Documents go to that connection's provider; with Ollama running on the same machine as Securo, they never leave it.
 - **AI Agents**: self-hosted assistants over your data, multi-provider, with tool use and a per-agent knowledge base. [Guide](https://docs.usesecuro.com/docs/features/agents/)
 
+On the Joaovsales fork, [MCP write tools](FORK.md#mcp-write-tools) are off by default.
+
 ## AI-Assisted Development
 
 Parts of this codebase were built with help of AI. All code is human-reviewed and no data leaves your environment.

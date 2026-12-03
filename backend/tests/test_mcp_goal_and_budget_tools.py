@@ -589,10 +589,10 @@ async def _mcp_call(user_id, monkeypatch, name, arguments, *, external=False):
     return result["structuredContent"]
 
 
-@pytest.mark.skip(reason="fork: the MCP server is read-only, so no write-capable tool is exposed (FORK.md)")
 async def test_mcp_endpoint_internal_token_previews_goal_update(
     session: AsyncSession, test_user, test_workspace, monkeypatch
 ):
+    monkeypatch.setenv("MCP_WRITE_TOOLS", "propose_update_goal")
     goal = await _mk_goal(session, user=test_user, ws=test_workspace)
 
     result = await _mcp_call(
