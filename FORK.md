@@ -1,45 +1,98 @@
 # This fork
 
 `Joaovsales/securo` is a **personal fork** of [`securo-finance/securo`](https://github.com/securo-finance/securo)
-(AGPL-3.0), kept only to self-host one instance and let external AI agents **read**
-self-hosted financial data over Securo's built-in MCP server.
+(AGPL-3.0), kept to self-host one instance and give external AI agents access
+to Securo's built-in MCP server. Access is read-only by default.
 
 We do not intend to contribute these changes upstream, and we do not accept pull
 requests here. For the product, the documentation and the issue tracker, use the
 upstream repository.
 
-## Why it exists
+## MCP write tools
 
-Upstream's MCP server registers `propose_*` tools. They return a preview by default,
-but they commit the change when **the caller is external, passes `apply: true`, and
-holds a write role** (`_can_apply` in `backend/mcp_server/tools/proposals.py`). That is
-the right design for a chat assistant inside the app; it is not the surface we want to
-point a third-party agent at. This fork makes the MCP server **strictly read-only**.
+With `MCP_WRITE_TOOLS` unset or empty, the server exposes 26 read tools.
+Set the comma-separated variable on the MCP process and restart it to opt in.
+The [self-host overlay](#self-hosting-deploy) passes it through from Compose.
+The recommended starter list records manual holdings and dated valuations.
 
-## The divergence from upstream
+```dotenv
+MCP_WRITE_TOOLS=propose_create_asset,propose_add_asset_value
+```
 
-Two concerns: the read-only MCP server (below) and the self-hosting overlay
-([Self-hosting](#self-hosting-deploy)). The MCP change is two files plus tests:
+`propose_create_asset` records a manually priced holding, with optional units.
+`propose_add_asset_value` appends a dated valuation in the holding's currency.
+Both use the existing asset services. For transaction bookkeeping, you can
+also opt into `propose_update_transaction_notes` and `propose_categorize`.
+Categorization targets only the transaction IDs explicitly supplied.
 
-| Path | Change |
+An allowed proposal previews by default. An external token with a current
+workspace write role can submit JSON `"apply": true` to commit. The client
+is responsible for showing the preview and obtaining confirmation before that
+call. A separate viewer-role user's token can still read and preview.
+Successful applies log the tool, target IDs, workspace, user and a SHA-256
+fingerprint of the token.
+
+The reviewed set lives in `backend/mcp_server/registry.py`. The server logs
+ignored configuration entries and responds to hidden tools with
+`-32602 Unknown tool`. This includes new upstream write tools, deletes
+(including recurring cancellation and account edits that can delete the
+opening balance), payee merges and tax-ID replacement, rules that can rewrite
+existing transactions, transaction edits that can update installment history,
+and mutations of users, authentication, connections or provider credentials.
+The create-payee rule applies to future processing. Transfer link/unlink
+updates transaction links within Securo.
+
+### Database grants and rollback
+
+The self-host role stays SELECT-only until a database owner explicitly enables
+the corresponding writes. Apply the grants after the overlay's `db-roles`
+job. Every run of that job resets privileges to the SELECT-only baseline.
+Use your configured role name in place of `securo_mcp_ro`. For the two asset tools:
+
+```sql
+ALTER ROLE securo_mcp_ro SET default_transaction_read_only = off;
+GRANT INSERT ON public.assets TO securo_mcp_ro;
+GRANT INSERT ON public.asset_values TO securo_mcp_ro;
+```
+
+Add grants only for the tools you enabled. The existing SELECT grants cover
+previews and readbacks. Reconnect MCP after grants change so new sessions use
+the role's transaction mode.
+
+| Enabled proposal | Additional privileges |
 | --- | --- |
-| `backend/mcp_server/registry.py` | Adds `MCP_READ_ONLY`, `is_write_tool()`, `exposed_tools()` and `get_exposed()`. `list_tools()` iterates `exposed_tools()`, so no write-capable tool is listed; `call_tool()` resolves through `get_exposed()`, so none can be invoked; and any `apply` argument is dropped before a handler sees it. |
-| `backend/mcp_server/main.py` | `tools/call` uses `get_exposed()` instead of a raw `REGISTRY` lookup, so a write tool answers `-32602 Unknown tool: <name>` rather than a distinguishable error. `/health` counts the exposed tools. |
-| `backend/tests/test_mcp_read_only.py` | New: proves `tools/list` carries no write tool on either protocol era, that every former write tool answers "Unknown tool" (internal *and* external token), that read tools still work, and that the dispatcher drops `apply`. |
-| `backend/tests/test_mcp_*.py` | Nine upstream tests that drive `propose_*` over `/mcp` are marked `skip` with the reason pointing here; two `tools/list` assertions were inverted to assert the read-only set. They are the only places upstream behaviour and this fork disagree. |
+| `propose_create_asset` | `INSERT` on `assets` |
+| `propose_add_asset_value` | `INSERT` on `asset_values` |
+| `propose_update_transaction_notes` | `UPDATE (notes)` on `transactions`, including a paired leg |
+| `propose_categorize` | `UPDATE (category_id, raw_data)` on `transactions`. Pending synced rows use `raw_data` to preserve user edits during sync. |
+| `propose_link_transfer`, `propose_unlink_transfer` | `UPDATE (transfer_pair_id)` on `transactions` |
+| `propose_create_category`, `propose_create_category_group`, `propose_create_payee_rule` | `INSERT` on `categories`, `category_groups`, or `rules` respectively |
+| `propose_create_budget`, `propose_update_budget` | `INSERT` or `UPDATE` respectively on `budgets` |
+| `propose_create_goal`, `propose_update_goal` | `INSERT` or `UPDATE` respectively on `goals` |
+| `propose_create_payee` | `INSERT` on `payees` and `payee_mapping`, plus `INSERT` on `payee_tax_ids` when supplied |
+| `propose_create_manual_account` | `INSERT` on `accounts`, plus `INSERT` on `transactions` for a nonzero opening balance |
+| `propose_create_recurring_transaction`, `propose_update_recurring_transaction` | `INSERT` or `UPDATE` respectively on `recurring_transactions`, plus `INSERT` or `UPDATE` respectively on `recurring_transaction_category_lines` if creating or rescaling category lines |
+| `propose_create_transaction` | `INSERT` on `transactions`, with additional grants for enabled features such as transfer matching and invoice reconciliation. |
 
-Apart from that and `deploy/` (plus the `pdfjs-dist` bump), everything is upstream, byte for byte. The in-app HTTP API, the frontend and the
-`propose_*` handlers themselves are untouched: the handlers keep their own preview/apply
-tests, they are simply unreachable from the MCP transport. **One visible consequence:** the
-in-app chat assistant discovers its tools through the same MCP server, so it loses its
-proposal tools too and becomes a read-only assistant. To get proposals back, revert the
-filter in `registry.py`.
+Keep transaction creation off unless you review the active workspace
+configuration. Matching can update `transactions.transfer_pair_id`. Shared
+expenses can insert `transaction_splits` and `notifications`. Category
+splits on creation can insert `transaction_category_lines`. Invoice
+reconciliation can insert `invoice_allocations` and
+`reconciliation_events` and update `invoices`. Suggestions use
+`reconciliation_suggestions`. Transaction and recurring creation and
+recurring updates can also upsert `fx_rates` when FX fetching is configured
+and a rate is missing. Grant only the tables and operations your chosen path needs.
 
-A write tool is recognised without a per-tool allowlist — `is_proposal`, a mutating verb
-(`create_`, `update_`, `delete_`, `merge_`, `link_`, `apply_`, …), or an `apply` parameter —
-so a tool added upstream after a rebase is refused rather than silently exposed. If upstream
-adds a write tool, `test_every_write_tool_upstream_registers_is_known` fails until the new
-name is listed there, which forces a human to look at it.
+To revert, clear `MCP_WRITE_TOOLS`, rerun the overlay's `db-roles` job,
+and recreate the MCP container. For a manually managed database role,
+revoke the explicit write grants and set `default_transaction_read_only`
+back to `on` before restarting MCP.
+
+The baseline SELECT grant still covers `users`, including password hashes
+and TOTP secrets. Revoking the table grant today breaks reads because MCP
+auth and several tools load complete user rows. A follow-up should narrow
+those queries and replace the table-wide grant with column-level grants.
 
 ## Self-hosting (`deploy/`)
 
@@ -93,14 +146,14 @@ deploy report, not automated here.
    ```
 
 2. **Re-apply / re-verify the divergence.** A merge conflict in `registry.py` or
-   `main.py` is expected if upstream touched either file: keep `MCP_READ_ONLY`,
-   `is_write_tool`, `exposed_tools` and `get_exposed`, and re-apply the two call sites.
+   `main.py` is expected if upstream touched either file. Keep the write
+   classifier, reviewed tool set and the shared exposure checks.
    Then, before anything is deployed:
 
    ```sh
    cd backend
-   uv run pytest tests/test_mcp_read_only.py -q     # the read-only contract
-   uv run pytest tests/ -q -k "mcp or agents"       # upstream MCP/agent suite
+   uv run pytest tests/test_mcp_read_only.py tests/test_mcp_opt_in_writes.py -q
+   uv run pytest tests/ -q -k "mcp or agents"
    ```
 
 3. **Re-run the delta audit on the new range** — see

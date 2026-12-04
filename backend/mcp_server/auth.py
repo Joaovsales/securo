@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import Optional
 
 from fastapi import HTTPException, Request, status
@@ -41,6 +42,8 @@ class CallContext:
     role: Optional[str] = None
     # The workspace is suspended (ADR 0052), set by `authorize_call` too.
     suspended: bool = False
+    # The JWT has no jti. Correlate external write logs without logging the JWT.
+    token_fingerprint: Optional[str] = None
 
     @property
     def can_write(self) -> bool:
@@ -166,10 +169,12 @@ def verify_request(request: Request) -> CallContext:
     conv_raw = payload.get("conv_id")
     agent_raw = payload.get("agent_id")
     ws_raw = payload.get("ws_id")
+    external = bool(payload.get("ext"))
     return CallContext(
         user_id=user_id,
         workspace_id=uuid.UUID(ws_raw) if ws_raw else None,
         conversation_id=uuid.UUID(conv_raw) if conv_raw else None,
         agent_id=uuid.UUID(agent_raw) if agent_raw else None,
-        external=bool(payload.get("ext")),
+        external=external,
+        token_fingerprint=sha256(token.encode()).hexdigest() if external else None,
     )

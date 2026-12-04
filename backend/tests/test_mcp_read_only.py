@@ -17,7 +17,7 @@ import pytest
 # Importing this package registers every tool into mcp_server.registry.REGISTRY.
 import mcp_server.tools  # noqa: F401
 from app.agents.mcp.auth import mint_token
-from mcp_server.registry import MCP_READ_ONLY, REGISTRY, ToolSpec, exposed_tools, get_exposed, is_write_tool
+from mcp_server.registry import REGISTRY, ToolSpec, exposed_tools, get_exposed, is_write_tool
 
 pytestmark = pytest.mark.asyncio
 
@@ -76,6 +76,8 @@ WRITE_NAMES = (
     "propose_unlink_transfer",
     "propose_create_manual_account",
     "propose_update_manual_account",
+    "propose_create_asset",
+    "propose_add_asset_value",
 )
 
 
@@ -89,21 +91,23 @@ async def test_every_write_tool_upstream_registers_is_known() -> None:
 async def test_no_registered_tool_is_classified_write_except_by_its_shape() -> None:
     """`is_write_tool` must not lean on a per-tool allowlist: the proposal
     flag, a mutating verb, or an `apply` parameter each mark a tool."""
-    assert MCP_READ_ONLY is True
-    assert is_write_tool(ToolSpec("create_thing", "", {"type": "object"}, None))  # type: ignore[arg-type]
-    assert is_write_tool(ToolSpec("apply_thing", "", {"type": "object"}, None))  # type: ignore[arg-type]
+    async def unused_handler(**kwargs):
+        pytest.fail("the classifier does not run handlers")
+
+    assert is_write_tool(ToolSpec("create_thing", "", {"type": "object"}, unused_handler))
+    assert is_write_tool(ToolSpec("apply_thing", "", {"type": "object"}, unused_handler))
     assert is_write_tool(
-        ToolSpec("thing", "", {"type": "object", "properties": {"apply": {}}}, None)  # type: ignore[arg-type]
+        ToolSpec("thing", "", {"type": "object", "properties": {"apply": {}}}, unused_handler)
     )
     assert is_write_tool(
-        ToolSpec("anything", "", {"type": "object"}, None, is_proposal=True)  # type: ignore[arg-type]
+        ToolSpec("anything", "", {"type": "object"}, unused_handler, is_proposal=True)
     )
-    assert not is_write_tool(ToolSpec("list_things", "", {"type": "object"}, None))  # type: ignore[arg-type]
+    assert not is_write_tool(ToolSpec("list_things", "", {"type": "object"}, unused_handler))
 
 
 async def test_read_tools_are_exposed_and_write_tools_are_not() -> None:
     exposed = {spec.name for spec in exposed_tools()}
-    assert exposed
+    assert len(exposed) == 26
     assert not exposed & set(WRITE_NAMES)
     assert {"list_transactions", "list_accounts", "get_net_worth"} <= exposed
     for name in WRITE_NAMES:
@@ -240,7 +244,7 @@ async def test_health_reports_the_exposed_tool_count(test_user) -> None:
     assert body["tools"] < len(REGISTRY)
 
 
-async def test_apply_flag_never_reaches_a_handler() -> None:
+async def test_apply_flag_never_reaches_a_handler(session) -> None:
     """Belt and braces: even if a write-capable spec were exposed again, the
     dispatcher drops `apply` so the write paths upstream gates on it cannot
     fire."""
@@ -266,7 +270,7 @@ async def test_apply_flag_never_reaches_a_handler() -> None:
         # so the dispatcher refuses it outright.
         assert is_write_tool(spec)
         with pytest.raises(KeyError):
-            await call_tool(None, CallContext(user_id=uuid.uuid4(), external=True), "probe_tool", {"apply": True})  # type: ignore[arg-type]
+            await call_tool(session, CallContext(user_id=uuid.uuid4(), external=True), "probe_tool", {"apply": True})
         assert seen == {}
     finally:
         del REGISTRY[spec.name]

@@ -1,8 +1,7 @@
 """MCP server FastAPI app: Streamable HTTP on a single `POST /mcp` endpoint.
 
 Exposes Securo's built-in tools over the Model Context Protocol. This fork
-exposes the read tools only: every write-capable tool (`propose_*`) is
-filtered out of `tools/list` and refused by `tools/call` (see FORK.md).
+exposes read tools by default, with reviewed write proposals opt-in (FORK.md).
 Runs as a separate container; gated by the `agents` profile in
 docker-compose.
 
@@ -42,6 +41,7 @@ async def lifespan(app: FastAPI):
     # treat the forged `sub` as the caller. Failing here is the last safe
     # moment: uvicorn exits non-zero and the container reports the reason.
     resolve_mcp_jwt_secret()
+    exposed_tools()  # Report ignored write configuration at startup.
     yield
 
 
@@ -300,8 +300,7 @@ async def _call_tool(
     tool that runs and fails is a tool execution error — a normal result
     with `isError: true` — so the model can read it and recover.
     """
-    # `get_exposed` is the fork's read-only gate: a write-capable tool is
-    # not registered for callers, so it reads as unknown (FORK.md).
+    # Hidden tools use the same error as an unregistered name.
     if get_exposed(name) is None:
         return _err(req_id, p.INVALID_PARAMS, f"Unknown tool: {name}")
     if arguments is not None and not isinstance(arguments, dict):
