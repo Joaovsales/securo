@@ -10,7 +10,7 @@ upstream repository.
 
 ## MCP write tools
 
-With `MCP_WRITE_TOOLS` unset or empty, the server exposes 26 read tools.
+With `MCP_WRITE_TOOLS` unset or empty, the server exposes 28 read tools.
 Set the comma-separated variable on the MCP process and restart it to opt in.
 The [self-host overlay](#self-hosting-deploy) passes it through from Compose.
 The recommended starter list records manual holdings and dated valuations.
@@ -41,6 +41,13 @@ existing transactions, transaction edits that can update installment history,
 and mutations of users, authentication, connections or provider credentials.
 The create-payee rule applies to future processing. Transfer link/unlink
 updates transaction links within Securo.
+
+The [December 4 upstream audit](docs/fork-audit/AUDIT-2026-12-04-upstream-a0ac8e6.md)
+covers two workspace-scoped routine reads and four routine proposals. The
+proposals stay hidden even if named in `MCP_WRITE_TOOLS`. The in-app API can
+still schedule routines, and a workspace owner can configure outbound MCP
+servers. Keep the workspace server list empty and leave routines uncreated
+or paused to disable those paths while keeping external MCP available.
 
 ### Database grants and rollback
 
@@ -105,7 +112,7 @@ upstream) that applies the conditions of
 | --- | --- |
 | `deploy/docker-compose.selfhost.yml` | Builds every image from this checkout, tagged `securo-fork-*:<SECURO_COMMIT>` (F-01). Forces off benchmarks, Tesouro Direto, plugins, email, SimpleFIN, OIDC, BrasilAPI and extra MCP servers (F-02); `REQUIRE_SECRET_KEY=true`; `REGISTRATION_ENABLED=false` (the first account is still created at `/setup`). Publishes the frontend (`:3000`) and the MCP server (`:8765`) on `SECURO_BIND_IP` (the Tailscale IPv4) and the API on `127.0.0.1:8000` only, never `0.0.0.0`. `AGENTS_ENABLED=true` so External MCP tokens can be minted; with no LLM connection configured it calls out to nothing. |
 | `deploy/docker-compose.selfhost.yml` → `mcp-server` | Audit F-11. Replaces the inherited environment entirely: a `DATABASE_URL` for the SELECT-only role, the shared `AGENTS_MCP_JWT_SECRET`, and a throwaway `SECRET_KEY` of its own (`MCP_SERVER_SECRET_KEY`, never the app's). No provider secrets, no `REDIS_URL`, and only the `mcp` network, which it shares with the database and the API (for the in-app assistant) and nothing else, so no route to Redis, the Celery broker. Runs without the `agents` profile. |
-| `deploy/db/mcp-readonly-role.sql` | Run by the one-shot `db-roles` service after every `migrate`: creates `securo_mcp_ro` if missing, re-asserts `NOSUPERUSER … NOBYPASSRLS`, `default_transaction_read_only = on`, `GRANT SELECT ON ALL TABLES` plus `ALTER DEFAULT PRIVILEGES … GRANT SELECT` for tables future migrations add, and revokes `instance_secrets`. The role can still read `users` (password hashes, TOTP secrets): the MCP auth path loads full user rows. |
+| `deploy/db/mcp-readonly-role.sql` | Run by the one-shot `db-roles` service after every `migrate`. Reasserts role restrictions and grants SELECT on current and future tables, then removes all access to `instance_secrets` and `agent_mcp_servers`. The role can still read `users` (password hashes, TOTP secrets) because MCP auth and several tools load full user rows. |
 | `deploy/init-env.sh` | Writes the root-only `.env` (mode 600) on the server with secrets generated there (`openssl rand`), never printed; on later runs keeps values and only updates `SECURO_COMMIT` to the checked-out commit. Leaves `PLUGGY_CLIENT_ID` / `PLUGGY_CLIENT_SECRET` empty for the owner. |
 | `deploy/check-selfhost.sh` | Static: renders the two Compose files with dummy values and fails on an upstream image, a `0.0.0.0` port, an outbound switch left on, or an app secret / provider key / Redis route in `mcp-server` (`backend/tests/test_fork_selfhost_compose.py` runs it). `--live`, on the server: listeners, the running `mcp-server` environment, and proof that its role gets `permission denied` on INSERT/UPDATE/DELETE/CREATE. |
 | `deploy/backup/` | `securo-pg-backup.sh` + systemd service/timer: daily `pg_dump`, gzip, `/var/backups/securo` (0700, files 0600), 14 days kept. |
@@ -120,7 +127,7 @@ git checkout <commit>
 deploy/init-env.sh                       # .env with fresh secrets, SECURO_COMMIT=<commit>
 docker compose up -d --build             # COMPOSE_FILE in .env selects both files
 deploy/check-selfhost.sh --live
-curl -s http://$(tailscale ip -4):8765/health   # "tools": 26
+curl -s http://$(tailscale ip -4):8765/health   # "tools": 28 with writes unset
 ```
 
 Update: `git fetch && git checkout <new commit> && deploy/init-env.sh && docker compose up -d --build`
@@ -130,19 +137,14 @@ deploy report, not automated here.
 
 ## Update procedure
 
-1. Sync the fork from upstream:
+1. Fetch both repositories, identify the upstream SHA and merge it on a branch
+   from the fork's current main.
 
    ```sh
-   gh repo sync Joaovsales/securo --source securo-finance/securo --branch main
-   ```
-
-   or locally, in a clone with both remotes:
-
-   ```sh
-   git fetch upstream
-   git checkout main
-   git merge upstream/main      # or: git rebase upstream/main
-   git push origin main
+   git fetch origin main
+   git fetch upstream main
+   git switch -c sync/upstream-<short-sha> origin/main
+   git merge --no-ff <full-upstream-sha>
    ```
 
 2. **Re-apply / re-verify the divergence.** A merge conflict in `registry.py` or
@@ -156,9 +158,9 @@ deploy report, not automated here.
    uv run pytest tests/ -q -k "mcp or agents"
    ```
 
-3. **Re-run the delta audit on the new range** — see
+3. **Re-run the delta audit on the new range**. See
    [`docs/fork-audit/`](docs/fork-audit/). Read `docs/fork-audit/AUDIT-*.md`, then audit
    `<old-audited-sha>..HEAD` again for: new outbound hosts (versus ADR 0016), new
    `postinstall`/`preinstall` scripts, new dependencies (`uv lock` / `package-lock.json`
-   diffs), new GitHub workflows, and anything in `install.sh` that changed. Only deploy
-   after that audit is written down.
+   diffs), new GitHub workflows and changes to `install.sh`. Open a draft PR
+   to fork main with the pinned SHA, audit and test evidence for owner review.
