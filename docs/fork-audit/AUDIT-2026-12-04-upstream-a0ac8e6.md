@@ -56,8 +56,12 @@ Reimbursement linking (#1776) adds scoped REST mutations in
 `app/api/reimbursements.py`, with no new MCP registration. Knowledge document pin
 and delete (#2063) tighten existing REST lookups by workspace and agent in
 `app/agents/api/knowledge.py` and `app/agents/services/knowledge_service.py`.
-`search_knowledge_base` remains a read tool. Neither set of REST paths was added
-to the personal access token route map.
+`search_knowledge_base` remains a read tool. The reimbursement endpoints inherit
+the REST personal access token's existing `/api/transactions` prefix mapping.
+Reads require `transactions:read` or `transactions:write`, and the link replacement
+requires `transactions:write` and a live workspace write role. Knowledge management
+remains outside the personal access token route map. External MCP JWTs are a
+separate credential and cannot call either set of REST paths.
 
 Migrations 142–154 include new tables for workspace invitations, reimbursement
 allocations, voice input settings, conversation read markers, workspace MCP

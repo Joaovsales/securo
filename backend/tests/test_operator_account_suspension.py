@@ -280,11 +280,12 @@ async def test_the_lookup_says_since_when(operator, client, test_user):
 # --- MCP and the scheduled jobs ----------------------------------------------
 
 
-async def test_an_external_agent_cannot_apply(operator, client, session, test_user, test_workspace):
+async def test_an_external_agent_cannot_apply(operator, client, session, test_user, test_workspace, monkeypatch):
     from mcp_server.auth import CallContext, ToolAccessDenied
     from mcp_server.registry import call_tool
     import mcp_server.tools.proposals  # noqa: F401
 
+    monkeypatch.setenv("MCP_WRITE_TOOLS", "propose_categorize")
     user_id, workspace_id = test_user.id, test_workspace.id
     await _suspend(client, operator, user_id)
     # A tool call opens its own session; drop what this one already loaded.
