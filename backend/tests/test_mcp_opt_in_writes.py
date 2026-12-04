@@ -56,7 +56,7 @@ async def test_notes_preview_and_apply(
     original_notes = tx.notes
     args = {"transaction_id": str(tx.id), "notes": "private text"}
     listed = await _rpc("tools/list", user_id, ws, modern=modern)
-    assert len(listed["result"]["tools"]) == 27
+    assert len(listed["result"]["tools"]) == 29
     assert NOTES_TOOL in {tool["name"] for tool in listed["result"]["tools"]}
 
     with caplog.at_level(logging.INFO, logger="mcp_server.registry"):
@@ -124,11 +124,13 @@ async def test_unsafe_and_unreviewed_tools_are_unknown(monkeypatch, test_user, t
     forbidden = (
         "propose_delete_budget", "propose_cancel_recurring_transaction", "propose_merge_payees",
         "propose_create_rule", "propose_update_rule", "propose_update_manual_account",
-        "propose_update_payee", "propose_update_transaction", *fake_tools,
+        "propose_update_payee", "propose_update_transaction",
+        "propose_create_routine", "propose_update_routine", "propose_delete_routine", "propose_run_routine",
+        *fake_tools,
     )
     monkeypatch.setenv("MCP_WRITE_TOOLS", ",".join(forbidden))
     listed = await _rpc("tools/list", test_user.id, test_workspace.id)
-    assert len(listed["result"]["tools"]) == 26
+    assert len(listed["result"]["tools"]) == 28
     assert "Ignoring MCP_WRITE_TOOLS entries" in caplog.text
     for name in (*forbidden, NOTES_TOOL):
         response = await _rpc(

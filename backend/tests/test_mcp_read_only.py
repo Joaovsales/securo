@@ -78,6 +78,10 @@ WRITE_NAMES = (
     "propose_update_manual_account",
     "propose_create_asset",
     "propose_add_asset_value",
+    "propose_create_routine",
+    "propose_update_routine",
+    "propose_delete_routine",
+    "propose_run_routine",
 )
 
 
@@ -107,7 +111,8 @@ async def test_no_registered_tool_is_classified_write_except_by_its_shape() -> N
 
 async def test_read_tools_are_exposed_and_write_tools_are_not() -> None:
     exposed = {spec.name for spec in exposed_tools()}
-    assert len(exposed) == 26
+    assert len(exposed) == 28
+    assert {"list_routines", "read_routine_report"} <= exposed
     assert not exposed & set(WRITE_NAMES)
     assert {"list_transactions", "list_accounts", "get_net_worth"} <= exposed
     for name in WRITE_NAMES:
@@ -188,8 +193,9 @@ async def test_former_write_tool_is_unknown_on_modern(test_user) -> None:
     assert body["error"]["message"] == "Unknown tool: propose_update_goal"
 
 
+@pytest.mark.parametrize("modern", [False, True])
 async def test_every_former_write_tool_is_unknown_over_the_endpoint(
-    test_user, monkeypatch
+    test_user, monkeypatch, modern: bool
 ) -> None:
     """Each one, not just the sample above: a name that is refused today must
     stay refused."""
@@ -199,15 +205,21 @@ async def test_every_former_write_tool_is_unknown_over_the_endpoint(
     monkeypatch.setattr(mcp_main, "async_session_maker", TestSessionLocal)
     async with _client() as cli:
         for name in WRITE_NAMES:
+            params = {"name": name, "arguments": {"apply": True}}
+            headers = _auth(test_user.id, external=True)
+            if modern:
+                params["_meta"] = _meta()
+                headers.update(_modern_headers(test_user.id, "tools/call", external=True))
+                headers["Mcp-Name"] = name
             response = await cli.post(
                 "/mcp",
                 json={
                     "jsonrpc": "2.0",
                     "id": 1,
                     "method": "tools/call",
-                    "params": {"name": name, "arguments": {"apply": True}},
+                    "params": params,
                 },
-                headers=_auth(test_user.id, external=True),
+                headers=headers,
             )
             body = response.json()
             assert body["error"]["code"] == -32602, name

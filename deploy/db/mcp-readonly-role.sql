@@ -35,9 +35,10 @@ REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM :"ro_user";
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
   GRANT SELECT ON TABLES TO :"ro_user";
 
--- The instance key store holds the app's SECRET_KEY when an install runs
--- without one; the MCP server must never read it. The table only exists on
--- such installs, hence the guard.
-SELECT format('REVOKE ALL ON TABLE public.instance_secrets FROM %I', :'ro_user')
-WHERE to_regclass('public.instance_secrets') IS NOT NULL
+-- Neither caller authentication nor built-in tools need the app's key
+-- store or workspace MCP server credentials. Manual server URLs can
+-- contain credentials in plain text. Guard both tables for older schemas.
+SELECT format('REVOKE ALL ON TABLE public.%I FROM %I', name, :'ro_user')
+FROM (VALUES ('instance_secrets'), ('agent_mcp_servers')) AS private_tables(name)
+WHERE to_regclass(format('public.%I', name)) IS NOT NULL
 \gexec
